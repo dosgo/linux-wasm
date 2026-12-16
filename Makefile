@@ -11,6 +11,18 @@ UNKERNEL_RELEASE ?= v0.3.0-261207-8a09fc1
 UNKERNEL_ASSET   ?= unkernel-up.wasm
 UNKERNEL_SHA256  ?= 74d63419e054458a1a7934b220f74afa78958db161644be58e8f6fed4da418e9
 
+# The shared-memory image of the same unkernel release, for the experimental
+# Go interpreter. The image's LTO does not leave kw_run as a named function.
+SMP_ASSET      := unkernel-smp.wasm
+SMP_SHA256     := 5a7bdf1689c61ebce6d48ebcb56bc5c91b8a63f7035690cfb870ae89bb0ccd48
+SMP_SLOTS      := kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range
+SMP_WASM       = $(BUILD)/$(SMP_ASSET)
+SMP_KERNEL     = $(BUILD)/kernel-smp.wasm
+SMP_SLOT_GO    = $(BUILD)/_slots/kwslots_smp.go
+SMP_BUNDLE     = $(BUILD)/linuxwasm2go-smp
+SMP_BASICBLOCK_BUNDLE ?= $(BUILD)/smp-basicblock
+SMP_BASICBLOCK_WASM   ?= ../unkernel/vendor/build/kernel-smp/vmlinux32.wasm
+
 # The functions of the guest CPU's interface (unkernel's include/kw_emu.h)
 # that call through table slots a host can replace (cmd/kwslots).
 KW_SLOTS := kw_run,kw_set_pgd,kw_flush_tlb_all,kw_flush_tlb_range
@@ -37,7 +49,7 @@ RELEASE := release
 # assembly serves (amd64 with GOAMD64=v2, and arm64).
 LINK_TARGETS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
 
-.PHONY: all wasm kernel bundle link-check release print-inputs FORCE
+.PHONY: all wasm kernel bundle link-check release print-inputs smp-bundle FORCE
 
 all: bundle
 
@@ -87,6 +99,45 @@ bundle: $(KERNEL) $(SLOT_GO)
 	go run ./cmd/wasmsection $(KERNEL) unkernel.cmdline > $(BUNDLE)/cmdline
 	shasum -a 256 $(KERNEL) | cut -d ' ' -f 1 | tr -d '\n' > $(BUNDLE)/kernel.sha256
 	cp module/go.mod module/bundle.go $(SLOT_GO) $(BUNDLE)/
+
+# smp-bundle: build the experimental interpreter bundle beside the UP bundle.
+# The SMP boot glue is specific to the verified image above.
+smp-bundle: $(SMP_KERNEL)
+	mkdir $(SMP_BUNDLE)
+	go tool wasm2go -pure -i $(SMP_KERNEL) -pkg linuxwasm2go -import $(MODULE) -out-dir $(SMP_BUNDLE) \
+		-entry-exports $(ENTRY_EXPORTS),kw_secondary_entry -step-budget
+	go run ./cmd/wasmsection $(SMP_KERNEL) unkernel.initrd > $(SMP_BUNDLE)/initrd.cpio
+	go run ./cmd/wasmsection $(SMP_KERNEL) unkernel.cmdline > $(SMP_BUNDLE)/cmdline
+	shasum -a 256 $(SMP_KERNEL) | cut -d ' ' -f 1 | tr -d '\n' > $(SMP_BUNDLE)/kernel.sha256
+	cp module/go.mod module/bundle.go $(SMP_SLOT_GO) $(SMP_BUNDLE)/
+	cp module/smp_boot.go.in $(SMP_BUNDLE)/smp_boot.go
+	cp module/smp_host.go.in $(SMP_BUNDLE)/base/smp_host.go
+
+# Build from an SMP kernel with the noinline kw_run hook and shared code
+# epoch export. Use the verified release for the base ramdisk and command line.
+smp-basicblock-bundle: $(SMP_BASICBLOCK_WASM) $(SMP_WASM)
+	mkdir $(SMP_BASICBLOCK_BUNDLE)
+	go run ./cmd/kwslots -in $(SMP_BASICBLOCK_WASM) -out $(SMP_BASICBLOCK_BUNDLE)/kernel.wasm \
+		-go $(SMP_BASICBLOCK_BUNDLE)/kwslots.go -funcs $(KW_SLOTS)
+	node tools/smp-boot.mjs $(SMP_BASICBLOCK_BUNDLE)/kernel.wasm > $(SMP_BASICBLOCK_BUNDLE)/smp_boot.go
+	go tool wasm2go -pure -i $(SMP_BASICBLOCK_BUNDLE)/kernel.wasm -pkg linuxwasm2go -import $(MODULE) \
+		-out-dir $(SMP_BASICBLOCK_BUNDLE) -entry-exports $(ENTRY_EXPORTS),kw_secondary_entry,kw_host_code_epoch_address -step-budget
+	go run ./cmd/wasmsection $(SMP_WASM) unkernel.initrd > $(SMP_BASICBLOCK_BUNDLE)/initrd.cpio
+	go run ./cmd/wasmsection $(SMP_WASM) unkernel.cmdline > $(SMP_BASICBLOCK_BUNDLE)/cmdline
+	sha256sum $(SMP_BASICBLOCK_BUNDLE)/kernel.wasm | cut -d ' ' -f 1 | tr -d '\n' > $(SMP_BASICBLOCK_BUNDLE)/kernel.sha256
+	cp module/go.mod module/bundle.go $(SMP_BASICBLOCK_BUNDLE)/
+	cp module/smp_host.go.in $(SMP_BASICBLOCK_BUNDLE)/base/smp_host.go
+
+$(SMP_WASM):
+	mkdir -p $(BUILD)
+	curl -fSL --proto '=https' --tlsv1.2 -o $@.download \
+		https://github.com/$(UNKERNEL_REPO)/releases/download/$(UNKERNEL_RELEASE)/$(SMP_ASSET)
+	echo "$(SMP_SHA256)  $@.download" | shasum -a 256 -c -
+	mv $@.download $@
+
+$(SMP_KERNEL): $(SMP_WASM) $(wildcard cmd/kwslots/*.go) Makefile
+	mkdir -p $(dir $(SMP_SLOT_GO))
+	go run ./cmd/kwslots -in $(SMP_WASM) -out $@ -go $(SMP_SLOT_GO) -funcs $(SMP_SLOTS)
 
 ## link-check: link a program that uses the bundle for each of
 ## $(LINK_TARGETS), on the Go the bundle's go.mod declares, the oldest its

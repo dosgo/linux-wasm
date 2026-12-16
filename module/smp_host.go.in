@@ -1,0 +1,8 @@
+package base
+
+// RegisterHostAgent enables the concurrent atomic paths before the embedding
+// starts another CPU on this module's shared memory. WASI thread-spawn does
+// this through the same counter, but unkernel starts CPUs through a host import.
+func RegisterHostAgent(m *Module) {
+	m.Threads.nextTID.Add(1)
+}

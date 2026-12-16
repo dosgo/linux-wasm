@@ -1,0 +1,4 @@
+package linuxwasm2go
+
+// SMPInitFlagAddress is the value of __wasm_init_memory_flag in this kernel.
+const SMPInitFlagAddress = 12015244

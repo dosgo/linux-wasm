@@ -366,7 +366,7 @@ func importedFuncs(s *section) (uint32, error) {
 		case 0x01:
 			return 0, errors.New("the module imports a table")
 		case 0x02: // memory
-			if _, err := r.limits(); err != nil {
+			if _, err := r.limits(true); err != nil {
 				return 0, err
 			}
 		case 0x03: // global
@@ -493,7 +493,7 @@ func growTable(tables []byte, n uint32) ([]byte, uint32, error) {
 	if ref != 0x70 {
 		return nil, 0, fmt.Errorf("table 0 holds 0x%02x, not funcref", ref)
 	}
-	l, err := r.limits()
+	l, err := r.limits(false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -703,19 +703,20 @@ type limits struct {
 	hasMax   bool
 }
 
-func (r *reader) limits() (limits, error) {
+func (r *reader) limits(allowShared bool) (limits, error) {
 	flags, err := r.byte()
 	if err != nil {
 		return limits{}, err
 	}
-	if flags > 1 {
+	// A shared memory has a maximum and uses the same two u32 bounds.
+	if flags > 1 && !(allowShared && flags == 0x03) {
 		return limits{}, fmt.Errorf("limits of form 0x%02x", flags)
 	}
 	var l limits
 	if l.min, err = r.u32(); err != nil {
 		return limits{}, err
 	}
-	if flags == 1 {
+	if flags&1 != 0 {
 		l.hasMax = true
 		if l.max, err = r.u32(); err != nil {
 			return limits{}, err

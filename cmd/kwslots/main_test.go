@@ -11,7 +11,7 @@ import (
 // (one local i32, returns its first parameter wrapped), a table of 2
 // entries with a maximum, an element segment, and a name section naming
 // the three functions and kw_run's locals.
-func module(t *testing.T) []byte {
+func module(t *testing.T, memoryLimits ...byte) []byte {
 	t.Helper()
 	sec := func(id byte, payload []byte) []byte {
 		b := []byte{id}
@@ -34,7 +34,13 @@ func module(t *testing.T) []byte {
 		[]byte{0x60, 2, 0x7e, 0x7e, 1, 0x7f}, // type 1: (i64, i64) -> i32
 		[]byte{0x60, 0, 1, 0x7f},             // type 2: () -> i32
 	)
-	imports := vec(append(append(name("env"), name("f")...), 0x00, 0))
+	functionImport := append(append(name("env"), name("f")...), 0x00, 0)
+	imports := vec(functionImport)
+	if len(memoryLimits) > 0 {
+		memoryImport := append(append(name("env"), name("memory")...), 0x02)
+		memoryImport = append(memoryImport, memoryLimits...)
+		imports = vec(memoryImport, functionImport)
+	}
 	funcs := vec(u(2), u(1)) // helper (function 1), kw_run (function 2)
 	tables := vec([]byte{0x70, 1, 2, 4})
 	elems := vec([]byte{0x00, 0x41, 0, 0x0b, 2, 1, 2})
@@ -139,6 +145,34 @@ func TestRewriteMovesFunctionsBehindSlots(t *testing.T) {
 		if n != 1 || f != 3 {
 			t.Errorf("local names: %d entries, first of function %d; want kw_run's moved to 3", n, f)
 		}
+	}
+}
+
+func TestRewritePreservesSharedMemoryImport(t *testing.T) {
+	input := module(t, 0x03, 1, 4)
+	output, _, err := rewrite(input, []string{"kw_run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imports := func(data []byte) []byte {
+		t.Helper()
+		sections, err := splitSections(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range sections {
+			if s.id == secImport {
+				return s.payload
+			}
+		}
+		t.Fatal("missing import section")
+		return nil
+	}
+	if !bytes.Equal(imports(input), imports(output)) {
+		t.Fatal("rewriting changed the imports")
+	}
+	if _, _, err := rewrite(module(t, 0x02, 1), []string{"kw_run"}); err == nil {
+		t.Fatal("accepted shared memory without a maximum")
 	}
 }
 
