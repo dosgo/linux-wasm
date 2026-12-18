@@ -114,7 +114,9 @@ smp-bundle: $(SMP_KERNEL)
 	cp module/smp_host.go.in $(SMP_BUNDLE)/base/smp_host.go
 
 # Build from an SMP kernel with the noinline kw_run hook and shared code
-# epoch export. Use the verified release for the base ramdisk and command line.
+# epoch export. Use the verified release for the base ramdisk. The command
+# line hides the crypto/SIMD extensions the JIT tiers do not translate, so
+# OpenSSL runs its scalar paths in both RegionJIT and BasicBlockJIT.
 smp-basicblock-bundle: $(SMP_BASICBLOCK_WASM) $(SMP_WASM)
 	mkdir $(SMP_BASICBLOCK_BUNDLE)
 	go run ./cmd/kwslots -in $(SMP_BASICBLOCK_WASM) -out $(SMP_BASICBLOCK_BUNDLE)/kernel.wasm \
@@ -123,7 +125,7 @@ smp-basicblock-bundle: $(SMP_BASICBLOCK_WASM) $(SMP_WASM)
 	go tool wasm2go -pure -i $(SMP_BASICBLOCK_BUNDLE)/kernel.wasm -pkg linuxwasm2go -import $(MODULE) \
 		-out-dir $(SMP_BASICBLOCK_BUNDLE) -entry-exports $(ENTRY_EXPORTS),kw_secondary_entry,kw_host_code_epoch_address -step-budget
 	go run ./cmd/wasmsection $(SMP_WASM) unkernel.initrd > $(SMP_BASICBLOCK_BUNDLE)/initrd.cpio
-	go run ./cmd/wasmsection $(SMP_WASM) unkernel.cmdline > $(SMP_BASICBLOCK_BUNDLE)/cmdline
+	printf '%s' 'console=hvc0 rdinit=/init kw.isa=armv8,+atomics' > $(SMP_BASICBLOCK_BUNDLE)/cmdline
 	sha256sum $(SMP_BASICBLOCK_BUNDLE)/kernel.wasm | cut -d ' ' -f 1 | tr -d '\n' > $(SMP_BASICBLOCK_BUNDLE)/kernel.sha256
 	cp module/go.mod module/bundle.go $(SMP_BASICBLOCK_BUNDLE)/
 	cp module/smp_host.go.in $(SMP_BASICBLOCK_BUNDLE)/base/smp_host.go
